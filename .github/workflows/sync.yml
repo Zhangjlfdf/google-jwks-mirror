@@ -1,0 +1,61 @@
+name: sync-google-jwks
+
+on:
+  schedule:
+    - cron: '0 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: jwks-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch and validate Google JWKS
+        env:
+          JWKS_URL: https://www.googleapis.com/oauth2/v3/certs
+        run: |
+          mkdir -p public
+          curl -fsSL --retry 3 --retry-delay 2 --max-time 30 "$JWKS_URL" -o public/google-jwks.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          data = json.loads(Path("public/google-jwks.json").read_text())
+          keys = data.get("keys")
+          if not isinstance(keys, list) or not keys:
+              raise SystemExit("invalid JWKS: keys missing")
+
+          required = {"kty", "kid", "alg", "use", "n", "e"}
+          if not all(isinstance(key, dict) and required <= key.keys() for key in keys):
+              raise SystemExit("invalid JWKS key")
+          PY
+
+      - name: Commit updated keys
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -z "$(git status --porcelain -- public/google-jwks.json)" ]; then
+            echo "No JWKS changes"
+          else
+            git add public/google-jwks.json
+            git commit -m "chore: sync Google JWKS"
+            git push
+          fi
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+      - uses: actions/deploy-pages@v4
